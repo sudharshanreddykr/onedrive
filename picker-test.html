@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>OneDrive picker iframe test</title>
+    <style>
+      body { font-family: sans-serif; margin: 24px; }
+      input { width: 420px; padding: 6px; margin: 4px 0; }
+      iframe { width: 100%; height: 600px; border: 1px solid #ccc; margin-top: 12px; }
+      pre { background: #f4f4f4; padding: 12px; white-space: pre-wrap; word-break: break-word; }
+    </style>
+  </head>
+  <body>
+    <div><input id="baseUrl" aria-label="Base URL" placeholder="https://tenant-my.sharepoint.com" /></div>
+    <div><input id="token" aria-label="Access token" type="password" autocomplete="off" placeholder="SharePoint access token" /></div>
+    <button id="open">Open picker</button>
+    <iframe id="picker" name="picker" title="OneDrive picker"></iframe>
+    <pre id="output">Picked items will appear here</pre>
+
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const log = (value) => {
+        $("output").textContent =
+          typeof value === "string" ? value : JSON.stringify(value, null, 2);
+      };
+
+      let session = null;
+
+      const openPicker = () => {
+        const baseUrl = $("baseUrl").value.trim().replace(/\/+$/, "");
+        const token = $("token").value.trim();
+        if (!baseUrl || !token) return log("Enter the base URL and token first");
+
+        session?.port?.close();
+        session = {
+          origin: new URL(baseUrl).origin,
+          token,
+          channelId: crypto.randomUUID(),
+          port: null,
+        };
+
+        const options = {
+          sdk: "8.0",
+          entry: { oneDrive: { files: {} } },
+          authentication: {},
+          messaging: {
+            origin: window.location.origin,
+            channelId: session.channelId,
+          },
+          typesAndSources: { mode: "files", pivots: { oneDrive: true, recent: true } },
+          selection: { mode: "single" },
+        };
+
+        const query = new URLSearchParams({ filePicker: JSON.stringify(options) });
+
+        // The picker is opened by POSTing the token into the iframe
+        const form = document.createElement("form");
+        form.method = "POST";
+        form.target = "picker";
+        form.action = `${baseUrl}/_layouts/15/FilePicker.aspx?${query}`;
+
+        const input = document.createElement("input");
+        input.type = "hidden";
+        input.name = "access_token";
+        input.value = token;
+
+        form.append(input);
+        document.body.append(form);
+        form.submit();
+        form.remove();
+        log("Opening picker...");
+      };
+
+      const handleCommand = ({ port, token }, { id, data: command }) => {
+        const reply = (data) => port.postMessage({ type: "result", id, data });
+        port.postMessage({ type: "acknowledge", id });
+
+        switch (command.command) {
+          case "authenticate":
+            return reply({ result: "token", token });
+          case "pick":
+            log(command.items);
+            return reply({ result: "success" });
+          case "close":
+            $("picker").src = "about:blank";
+            return log("Picker closed");
+          default:
+            return reply({
+              result: "error",
+              error: { code: "unsupportedCommand", message: command.command },
+            });
+        }
+      };
+
+      window.addEventListener("message", (event) => {
+        if (!session || event.origin !== session.origin) return;
+        if (event.source !== $("picker").contentWindow) return;
+
+        const message = event.data;
+        if (message?.type !== "initialize" || message.channelId !== session.channelId) return;
+
+        const current = session;
+        current.port = event.ports[0];
+        current.port.addEventListener("message", ({ data }) => {
+          if (data.type === "command") handleCommand(current, data);
+        });
+        current.port.start();
+        current.port.postMessage({ type: "activate" });
+        log("Picker connected");
+      });
+
+      $("open").addEventListener("click", openPicker);
+    </script>
+  </body>
+</html>
